@@ -9,7 +9,7 @@ app = FastAPI()
 
 class EgoSessionManager:
     def __init__(self):
-        self.page_url = "https://www.ego.gov.tr/otobusnerede/index"
+        self.page_url = "https://www.ego.gov.tr/otobusnerede/sorgula"
         self.token_url = "https://www.ego.gov.tr/Security/GetDynamicToken"
         self.session = None
         self.dynamic_field_name = None
