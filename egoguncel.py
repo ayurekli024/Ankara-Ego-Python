@@ -18,19 +18,18 @@ class EgoSessionManager:
 
     def _init_session(self):
         s = requests.Session()
+        # Sadece temel User-Agent ve dil başlıklarını session'da tut
         s.headers.update({
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-            "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-User": "?1"
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
+            "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7"
         })
 
-        # 1. Doğrudan /otobusnerede/index adresine GET at (EGOWEB_ ve __RequestVerificationToken çerezlerini alır)
-        init_res = s.get(self.page_url, timeout=10)
+        get_headers = {
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Upgrade-Insecure-Requests": "1"
+        }
+
+        init_res = s.get(self.page_url, headers=get_headers, timeout=10)
         if init_res.status_code != 200:
             raise RuntimeError(f"Ana sayfa hatası: HTTP {init_res.status_code}")
 
@@ -47,8 +46,8 @@ class EgoSessionManager:
         self.session = s
         self.last_init_time = time.time()
 
-        # JS tarafındaki 2.2 saniyelik süre kilidi
-        time.sleep(2.2)
+        # JS tarafındaki 2.2+ saniyelik süre kilidi
+        time.sleep(2.5)
 
     def _get_dynamic_token(self):
         token_headers = {
@@ -83,10 +82,11 @@ class EgoSessionManager:
             }
 
             post_headers = {
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Origin": "https://www.ego.gov.tr",
                 "Referer": self.page_url,
-                "Cache-Control": "max-age=0",
+                "Upgrade-Insecure-Requests": "1",
                 "Sec-Fetch-Dest": "document",
                 "Sec-Fetch-Mode": "navigate",
                 "Sec-Fetch-Site": "same-origin",
@@ -96,7 +96,6 @@ class EgoSessionManager:
             response = self.session.post(self.page_url, data=payload, headers=post_headers, timeout=10)
             soup = BeautifulSoup(response.text, 'html.parser')
 
-            # Bir sonraki sorgu için yeni üretilen dinamik input name değerini kaydet
             new_form = soup.find('form', class_='bus-form')
             if new_form:
                 new_inp = new_form.find('input', {'type': 'text'})
@@ -105,6 +104,7 @@ class EgoSessionManager:
 
             bus_cards = soup.find_all('div', class_='bus-card')
             return self._parse_cards(bus_cards, durak_no), soup
+
 
     def _parse_cards(self, bus_cards, durak_no: str):
         otobusler = []
