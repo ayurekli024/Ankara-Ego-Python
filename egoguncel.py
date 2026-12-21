@@ -1,5 +1,7 @@
+import os
 import time
 import threading
+from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 from fastapi import FastAPI
@@ -9,16 +11,34 @@ app = FastAPI()
 
 class EgoSessionManager:
     def __init__(self):
-        self.page_url = "https://www.ego.gov.tr/otobusnerede/sorgula"
+        self.entry_url = "https://www.ego.gov.tr/otobusnerede"
+        self.page_url = self.entry_url
         self.token_url = "https://www.ego.gov.tr/Security/GetDynamicToken"
         self.session = None
         self.dynamic_field_name = None
         self.last_init_time = 0
         self.lock = threading.Lock()
 
+    def _update_form_state(self, soup, current_url: str) -> bool:
+        """Formun güncel action adresini (/index, /sorgula, /sorgu vb.) ve dinamik input adını yakalar."""
+        bus_form = soup.find('form', class_='bus-form')
+        if not bus_form:
+            return False
+
+        action = bus_form.get('action')
+        if action:
+            self.page_url = urljoin(current_url, action)
+        else:
+            self.page_url = current_url
+
+        durak_input = bus_form.find('input', {'type': 'text'})
+        if durak_input and durak_input.get('name'):
+            self.dynamic_field_name = durak_input.get('name')
+            return True
+        return False
+
     def _init_session(self):
         s = requests.Session()
-        # Sadece temel User-Agent ve dil başlıklarını session'da tut
         s.headers.update({
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
             "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7"
@@ -29,20 +49,14 @@ class EgoSessionManager:
             "Upgrade-Insecure-Requests": "1"
         }
 
-        init_res = s.get(self.page_url, headers=get_headers, timeout=10)
+        init_res = s.get(self.entry_url, headers=get_headers, timeout=10)
         if init_res.status_code != 200:
             raise RuntimeError(f"Ana sayfa hatası: HTTP {init_res.status_code}")
 
         soup = BeautifulSoup(init_res.text, 'html.parser')
-        bus_form = soup.find('form', class_='bus-form')
-        if not bus_form:
-            raise RuntimeError("Sorgu formu bulunamadı.")
+        if not self._update_form_state(soup, init_res.url):
+            raise RuntimeError("Sorgu formu veya dinamik input alanı bulunamadı.")
 
-        durak_input = bus_form.find('input', {'type': 'text'})
-        if not durak_input or not durak_input.get('name'):
-            raise RuntimeError("Dinamik input alanı bulunamadı.")
-
-        self.dynamic_field_name = durak_input.get('name')
         self.session = s
         self.last_init_time = time.time()
 
@@ -96,15 +110,11 @@ class EgoSessionManager:
             response = self.session.post(self.page_url, data=payload, headers=post_headers, timeout=10)
             soup = BeautifulSoup(response.text, 'html.parser')
 
-            new_form = soup.find('form', class_='bus-form')
-            if new_form:
-                new_inp = new_form.find('input', {'type': 'text'})
-                if new_inp and new_inp.get('name'):
-                    self.dynamic_field_name = new_inp.get('name')
+            # Bir sonraki sorgu için güncel action ve input adını kaydet
+            self._update_form_state(soup, response.url)
 
             bus_cards = soup.find_all('div', class_='bus-card')
-            return self._parse_cards(bus_cards, durak_no), soup
-
+            return self._parse_cards(bus_cards, durak_no), soup, response.url
 
     def _parse_cards(self, bus_cards, durak_no: str):
         otobusler = []
@@ -140,7 +150,7 @@ def warmup_session():
 def durak_sorgula(durak_no: str):
     start_t = time.time()
     try:
-        otobusler, soup = ego_manager.query_stop(durak_no)
+        otobusler, soup, used_url = ego_manager.query_stop(durak_no)
         elapsed_ms = round((time.time() - start_t) * 1000)
 
         if not otobusler:
@@ -150,12 +160,16 @@ def durak_sorgula(durak_no: str):
                 "durum": "pasif",
                 "mesaj": f"{durak_no} durağı için şu an yaklaşan otobüs yok.",
                 "sunucu_uyarisi": err_msg,
+                "kullanilan_url": used_url,
+                "bus_list_var_mi": bool(soup.find('div', class_='bus-list')),
+                "input_name": ego_manager.dynamic_field_name,
                 "sure_ms": elapsed_ms
             }
         return {
             "durum": "aktif",
             "durak": durak_no,
             "toplam": len(otobusler),
+            "kullanilan_url": used_url,
             "sure_ms": elapsed_ms,
             "otobusler": otobusler
         }
@@ -166,7 +180,7 @@ def durak_sorgula(durak_no: str):
 def hat_sorgula(durak_no: str, hat_no: str):
     start_t = time.time()
     try:
-        otobusler, soup = ego_manager.query_stop(durak_no)
+        otobusler, soup, used_url = ego_manager.query_stop(durak_no)
         elapsed_ms = round((time.time() - start_t) * 1000)
 
         for otobus in otobusler:
@@ -176,6 +190,7 @@ def hat_sorgula(durak_no: str, hat_no: str):
         return {
             "durum": "pasif",
             "mesaj": f"{hat_no} hattı için {durak_no} durağında aktif veri yok.",
+            "kullanilan_url": used_url,
             "duraktaki_diger_hatlar": [o["hat"] for o in otobusler],
             "sure_ms": elapsed_ms
         }
@@ -183,4 +198,5 @@ def hat_sorgula(durak_no: str, hat_no: str):
         return {"durum": "hata", "mesaj": str(e)}
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=10000)
+    port = int(os.environ.get("PORT", 10000))
+    uvicorn.run(app, host="0.0.0.0", port=port)
